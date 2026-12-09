@@ -508,10 +508,10 @@ function showProfileInfo() {
 
   const chips = [];
   const cp = profile.channel_pricing;
-  if (cp.sms_cost_per_unit != null) chips.push(`<span class="profile-info-chip"><span class="chip-label">SMS:</span> \u20B9${cp.sms_cost_per_unit}</span>`);
-  if (cp.whatsapp_cost_per_message != null) chips.push(`<span class="profile-info-chip"><span class="chip-label">WhatsApp:</span> \u20B9${cp.whatsapp_cost_per_message}</span>`);
-  if (cp.email_cost_per_unit != null) chips.push(`<span class="profile-info-chip"><span class="chip-label">Email:</span> \u20B9${cp.email_cost_per_unit}</span>`);
-  if (profile.default_voice_cost != null) chips.push(`<span class="profile-info-chip"><span class="chip-label">Default Voice:</span> \u20B9${profile.default_voice_cost}</span>`);
+  if (cp.sms_cost_per_unit != null) chips.push(`<span class="profile-info-chip"><span class="chip-label">SMS:</span> ₹${cp.sms_cost_per_unit}</span>`);
+  if (cp.whatsapp_cost_per_message != null) chips.push(`<span class="profile-info-chip"><span class="chip-label">WhatsApp:</span> ₹${cp.whatsapp_cost_per_message}</span>`);
+  if (cp.email_cost_per_unit != null) chips.push(`<span class="profile-info-chip"><span class="chip-label">Email:</span> ₹${cp.email_cost_per_unit}</span>`);
+  if (profile.default_voice_cost != null) chips.push(`<span class="profile-info-chip"><span class="chip-label">Default Voice:</span> ₹${profile.default_voice_cost}</span>`);
 
   infoDiv.innerHTML = chips.join('');
   infoDiv.classList.remove('hidden');
@@ -537,7 +537,7 @@ function getCost(duration) {
   return PRICING.length ? PRICING[PRICING.length - 1][1] : 0;
 }
 
-function fmt(n) { return '\u20B9 ' + Number(n).toFixed(2); }
+function fmt(n) { return '₹ ' + Number(n).toFixed(2); }
 
 // Render pricing display grid
 function renderPricingGrid() {
@@ -547,7 +547,7 @@ function renderPricingGrid() {
   PRICING.forEach(([max, cost]) => {
     const row = document.createElement('div');
     row.className = 'pricing-row';
-    row.innerHTML = `<span>${prevMax} \u2013 ${max} sec</span><span>${fmt(cost)}</span>`;
+    row.innerHTML = `<span>${prevMax} – ${max} sec</span><span>${fmt(cost)}</span>`;
     pricingGrid.appendChild(row);
     prevMax = max + 1;
   });
@@ -663,7 +663,10 @@ uploadArea.addEventListener('drop', e => {
   uploadArea.classList.remove('dragover');
   if (e.dataTransfer.files.length) handleFile(e.dataTransfer.files[0]);
 });
-fileInput.addEventListener('change', e => { if (e.target.files.length) handleFile(e.target.files[0]); });
+fileInput.addEventListener('change', e => {
+  if (e.target.files.length) handleFile(e.target.files[0]);
+  e.target.value = ''; // allow re-uploading the same file
+});
 
 let allRows = [];
 let headers = [];
@@ -771,9 +774,28 @@ function handleFile(file) {
       await nextFrame();
 
       const data = new Uint8Array(e.target.result);
-      const wb = XLSX.read(data, { type: 'array' });
+
+      // dense: true -> SheetJS stores cells as an array of rows instead of one
+      // object with a key per cell. Large files (millions of cells) otherwise
+      // fail with "Too many properties to enumerate".
+      const wb = XLSX.read(data, {
+        type: 'array',
+        dense: true,
+        cellStyles: false,
+        cellFormula: false,
+        cellHTML: false,
+        cellText: false
+      });
       const ws = wb.Sheets[wb.SheetNames[0]];
-      const json = XLSX.utils.sheet_to_json(ws, { defval: '' });
+      if (!ws) {
+        document.getElementById('progressOverlay').classList.add('hidden');
+        return alert('No sheet found in file.');
+      }
+
+      setStep('parse', 'Converting rows...');
+      await nextFrame();
+
+      const json = XLSX.utils.sheet_to_json(ws, { defval: '', blankrows: false });
       if (!json.length) {
         document.getElementById('progressOverlay').classList.add('hidden');
         return alert('No data found in file.');
@@ -1105,7 +1127,7 @@ function renderTable() {
       let val = row[c];
       let cls = '';
       if (c === 'TOTAL_COST') { val = fmt(val); cls = 'total-cost-cell'; }
-      else if (costCols.includes(c)) { val = fmt(val); cls = val === '\u20B9 0.00' ? 'zero-cell' : 'cost-cell'; }
+      else if (costCols.includes(c)) { val = fmt(val); cls = val === '₹ 0.00' ? 'zero-cell' : 'cost-cell'; }
       else if (durationCols.includes(c)) { cls = Number(val) === 0 ? 'zero-cell' : 'dur-cell'; }
       return `<td class="${cls}">${val}</td>`;
     }).join('') + '</tr>';
@@ -1113,7 +1135,7 @@ function renderTable() {
 
   // Pagination
   const pag = document.getElementById('pagination');
-  let pagHTML = `<span class="page-info">Showing ${start + 1}\u2013${Math.min(start + pageSize, filteredRows.length)} of ${filteredRows.length.toLocaleString()}</span>`;
+  let pagHTML = `<span class="page-info">Showing ${start + 1}–${Math.min(start + pageSize, filteredRows.length)} of ${filteredRows.length.toLocaleString()}</span>`;
   pagHTML += `<button ${currentPage === 1 ? 'disabled' : ''} onclick="goPage(1)">&laquo;</button>`;
   pagHTML += `<button ${currentPage === 1 ? 'disabled' : ''} onclick="goPage(${currentPage - 1})">&lsaquo;</button>`;
 
@@ -1148,16 +1170,17 @@ document.getElementById('exportBtn').addEventListener('click', () => {
   const idCols = headers.filter(h => !durationCols.includes(h)).slice(0, 3);
   const exportCols = [...idCols, ...durationCols.flatMap((dc, i) => [dc, costCols[i]]), 'TOTAL_COST'];
 
-  let csv = exportCols.join(',') + '\n';
+  // Build as array of chunks (one big string concat is slow / can hit string length limits)
+  const parts = [exportCols.join(',') + '\n'];
   allRows.forEach(row => {
-    csv += exportCols.map(c => {
+    parts.push(exportCols.map(c => {
       let v = row[c];
-      if (typeof v === 'string' && v.includes(',')) v = `"${v}"`;
+      if (typeof v === 'string' && (v.includes(',') || v.includes('"') || v.includes('\n'))) v = `"${v.replace(/"/g, '""')}"`;
       return v;
-    }).join(',') + '\n';
+    }).join(',') + '\n');
   });
 
-  const blob = new Blob([csv], { type: 'text/csv' });
+  const blob = new Blob(parts, { type: 'text/csv' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -1270,7 +1293,7 @@ async function exportStats() {
     row = addDataRow(['Total Records', total, '', 'Attempts Found', s.attempts.length, ''], true);
     boldLabel(row.getCell(1)); boldValue(row.getCell(2), C.navy);
     boldLabel(row.getCell(4)); boldValue(row.getCell(5), C.navy);
-    row = addDataRow(['Grand Total Cost', '\u20B9 ' + s.grandTotal.toFixed(2), '', '', '', '']);
+    row = addDataRow(['Grand Total Cost', '₹ ' + s.grandTotal.toFixed(2), '', '', '', '']);
     boldLabel(row.getCell(1)); row.getCell(2).font = { bold:true, size:13, color:{argb:C.green} };
     addSpacer();
 
@@ -1328,7 +1351,7 @@ async function exportStats() {
         { label:'PTP Rate', key:'ptpRate', color:C.green, suffix:'%' },
         { label:'Avg Duration (s)', key:'avgDur', color:C.navy },
         { label:'Max Duration (s)', key:'maxDur', color:C.navy },
-        { label:'Total Cost (\u20B9)', key:'totalCost', color:C.green, format: v => Number(v).toFixed(2) },
+        { label:'Total Cost (₹)', key:'totalCost', color:C.green, format: v => Number(v).toFixed(2) },
       ];
       metrics.forEach((m, mi) => {
         const vals = [m.label, ...chunk.map(a => { let v = a[m.key]; if (m.format) v = m.format(v); return m.suffix ? v+m.suffix : v; })];
@@ -1349,12 +1372,12 @@ async function exportStats() {
       setStep('render', `Building Attempt ${att.num} section...`);
       await nextFrame();
 
-      addTitle('ATTEMPT ' + att.num + ' \u2014 DETAILED BREAKDOWN', accent);
+      addTitle('ATTEMPT ' + att.num + ' — DETAILED BREAKDOWN', accent);
       addSection('KEY METRICS', accent);
       const mPairs = [
         ['Calls Triggered', att.triggered, 'Answered', att.answered],
         ['Answer Rate', att.answerRate+'%', 'PTP Rate', att.ptpRate+'%'],
-        ['PTP Count', att.ptpCount, 'Total Cost', '\u20B9 '+att.totalCost.toFixed(2)],
+        ['PTP Count', att.ptpCount, 'Total Cost', '₹ '+att.totalCost.toFixed(2)],
         ['Avg Duration', att.avgDur+'s', 'Max Duration', att.maxDur+'s'],
       ];
       mPairs.forEach((p, pi) => {
